@@ -307,9 +307,22 @@ class JarvisGUI(QMainWindow):
         
         QTimer.singleShot(200, self.init_components)
     
+    def init_tools(self):
+        """Initialize tool executor"""
+        try:
+            from core.tool_executor import ToolExecutor
+            self.tool_executor = ToolExecutor()
+            logger.info("Tools initialized")
+        except Exception as e:
+            logger.error(f"Tools init error: {e}")
+            import traceback
+            traceback.print_exc()
+            self.tool_executor = None
+    
     def init_components(self):
         logger.info("Initializing components...")
         self.init_database()
+        self.init_tools()
         self.init_llm()
         self.init_voice()
     
@@ -324,7 +337,7 @@ class JarvisGUI(QMainWindow):
                 )
                 self.conv_id = cursor.fetchone()[0]
             self.db.commit()
-            logger.info(f"✓ Database connected. Conversation ID: {self.conv_id}")
+            logger.info(f"Database connected. Conversation ID: {self.conv_id}")
         except Exception as e:
             logger.error(f"Database connection failed: {e}")
             self.db = None
@@ -337,7 +350,7 @@ class JarvisGUI(QMainWindow):
         try:
             logger.info("Initializing LLM...")
             self.llm = OllamaClient()
-            logger.info("✓ LLM initialized")
+            logger.info("LLM initialized")
         except Exception as e:
             logger.error(f"LLM initialization failed: {e}")
             self.llm = None
@@ -349,7 +362,7 @@ class JarvisGUI(QMainWindow):
         try:
             logger.info("Initializing text-to-speech...")
             self.tts = TextToSpeech(voice="en-GB-RyanNeural", rate="-10%")
-            logger.info("✓ TTS initialized")
+            logger.info("TTS initialized")
             QTimer.singleShot(300, lambda: self.tts.speak(
                 "Neural interface online. Initializing speech recognition."
             ))
@@ -367,7 +380,7 @@ class JarvisGUI(QMainWindow):
             self.stt_thread.started.connect(self.stt_worker.init_stt)
             
             self.stt_thread.start()
-            logger.info("✓ STT worker thread started")
+            logger.info("STT worker thread started")
 
         except Exception as e:
             logger.error(f"Voice initialization error: {e}")
@@ -395,7 +408,7 @@ class JarvisGUI(QMainWindow):
             return
         
         self.stt = stt
-        logger.info("✓ STT ready!")
+        logger.info("STT ready!")
         self.status_label.setText("STATUS: All systems operational")
         self.status_label.setStyleSheet("color: #00FF41;")
         self.voice_btn.setEnabled(True)
@@ -457,7 +470,7 @@ class JarvisGUI(QMainWindow):
         
         main_layout.addLayout(content, 1)
         
-        logger.info("✓ Cyberpunk UI built successfully")
+        logger.info("Cyberpunk UI built successfully")
     
     def create_top_bar(self):
         bar = QWidget()
@@ -800,3 +813,320 @@ class JarvisGUI(QMainWindow):
         else:
             logger.info("Stopping voice listening...")
             self.voice_btn.setText("[ ACTIVATE VOICE ]")
+            self.arc_reactor.set_active(False)
+            self.waveform.set_active(False)
+            self.stt.stop_listening()
+    
+    def on_voice_detected(self, text):
+        logger.info(f"Voice detected: {text}")
+        self.text_received.emit(text)
+    
+    def handle_voice_input(self, text):
+        self.add_message("You", text, True)
+        self.process_message(text)
+
+    # =========================================================================
+    # MESSAGE HANDLING
+    # =========================================================================
+    def send_text_message(self):
+        text = self.input_field.text().strip()
+        if not text:
+            return
+        
+        self.input_field.clear()
+        self.add_message("You", text, True)
+        self.process_message(text)
+    
+    def remove_message_widget(self, widget):
+        """Remove a specific message widget from layout"""
+        for i in range(self.messages_layout.count()):
+            item = self.messages_layout.itemAt(i)
+            if item and item.widget() is widget:
+                widget.deleteLater()
+                self.messages_layout.takeAt(i)
+                break
+    
+    
+        """Process user message and get AI response (with tools!)"""
+        if self.db:
+            try:
+                save_message(self.db, self.conv_id, "user", text)
+            except Exception as e:
+                logger.error(f"Failed to save message: {e}")
+        
+        if not self.llm:
+            self.add_message("Jarvis", "LLM is not available.", False)
+            return
+        
+        try:
+            from mcp_servers.tools import TOOL_DEFINITIONS
+            
+            messages = self.history + [{"role": "user", "content": text}]
+            thinking_widget = self.add_message("Jarvis", "Processing...", False)
+            
+            logger.info("Calling LLM with tools...")
+            response = self.llm.chat_with_tools(
+                messages, 
+                tools=TOOL_DEFINITIONS,
+                max_tokens=300
+            )
+            
+            message = response.get('message', {})
+            tool_calls = message.get('tool_calls', [])
+            
+            if tool_calls and self.tool_executor:
+                logger.info(f"LLM requested {len(tool_calls)} tool(s)")
+                
+                self.remove_message_widget(thinking_widget)
+                tool_names = [tc['function']['name'] for tc in tool_calls]
+                self.add_message("System", f"[TOOL] Executing: {', '.join(tool_names)}", False)
+                
+                tool_results = self.tool_executor.parse_and_execute(tool_calls)
+                for r in tool_results:
+                    logger.info(f"TOOL RESULT: {r}")
+                
+                tool_messages = messages.copy()
+                tool_messages.append({
+                    "role": "assistant",
+                    "content": message.get('content', ''),
+                    "tool_calls": tool_calls
+                })
+                for result in tool_results:
+                    tool_messages.append(result)
+                
+                analyzing_widget = self.add_message("Jarvis", "Analyzing results...", False)
+                
+                # â† FIXED: Added tools=TOOL_DEFINITIONS
+                response = self.llm.chat_with_tools(
+                    tool_messages,
+                    tools=TOOL_DEFINITIONS,
+                    max_tokens=500
+                )
+                self.remove_message_widget(analyzing_widget)
+            else:
+                self.remove_message_widget(thinking_widget)
+            
+            reply = response['message']['content'].strip()
+        
+            if not reply or reply.startswith('[') or reply.startswith('{'):
+                reply = "I attempted to use a tool but encountered an issue."
+            
+            if "sir" not in reply.lower() and self.message_count % 3 == 0:
+                reply = "Certainly, sir. " + reply
+            
+            self.history.append({"role": "user", "content": text})
+            self.history.append({"role": "assistant", "content": reply})
+            if len(self.history) > 20:
+                self.history = self.history[-20:]
+            
+            self.add_message("Jarvis", reply, False)
+            if self.tts:
+                QTimer.singleShot(100, lambda: self.tts.speak(reply))
+            
+            if self.db:
+                try:
+                    save_message(self.db, self.conv_id, "assistant", reply)
+                except: pass
+            
+            self.message_count += 1
+            self.msg_count_label.setText(f"Messages: {self.message_count}")
+            
+        except Exception as e:
+            logger.error(f"Failed to process message: {e}")
+            import traceback
+            traceback.print_exc()
+            error_msg = "My apologies, sir. I'm experiencing technical difficulties."
+            self.add_message("Jarvis", error_msg, False)
+            if self.tts:
+                self.tts.speak(error_msg)
+
+    def process_message(self, text):
+        """Process user message and get AI response (with tools!)"""
+        if self.db:
+            try:
+                save_message(self.db, self.conv_id, "user", text)
+            except Exception as e:
+                logger.error(f"Failed to save message: {e}")
+        
+        if not self.llm:
+            self.add_message("Jarvis", "LLM is not available.", False)
+            return
+        
+        try:
+            from mcp_servers.tools import TOOL_DEFINITIONS
+            
+            messages = self.history + [{"role": "user", "content": text}]
+            thinking_widget = self.add_message("Jarvis", "Processing...", False)
+            
+            logger.info("Calling LLM with tools...")
+            response = self.llm.chat_with_tools(
+                messages, 
+                tools=TOOL_DEFINITIONS,
+                max_tokens=300
+            )
+            
+            message = response.get('message', {})
+            tool_calls = message.get('tool_calls', [])
+            
+            if tool_calls and self.tool_executor:
+                logger.info(f"LLM requested {len(tool_calls)} tool(s)")
+                
+                self.remove_message_widget(thinking_widget)
+                tool_names = [tc['function']['name'] for tc in tool_calls]
+                self.add_message("System", f"[TOOL] Executing: {', '.join(tool_names)}", False)
+                
+                tool_results = self.tool_executor.parse_and_execute(tool_calls)
+                for r in tool_results:
+                    logger.info(f"TOOL RESULT: {r}")
+                
+                tool_messages = messages.copy()
+                tool_messages.append({
+                    "role": "assistant",
+                    "content": message.get('content', ''),
+                    "tool_calls": tool_calls
+                })
+                for result in tool_results:
+                    tool_messages.append(result)
+                
+                analyzing_widget = self.add_message("Jarvis", "Analyzing results...", False)
+                
+                # CRITICAL: Use regular chat() method without tools for final response
+                response = self.llm.chat(
+                    tool_messages,
+                    max_tokens=500
+                )
+                self.remove_message_widget(analyzing_widget)
+            else:
+                self.remove_message_widget(thinking_widget)
+            
+            reply = response['message']['content'].strip()
+            
+            # Clean up any XML/JSON artifacts that slip through
+            if reply.startswith('<') or reply.startswith('[') or reply.startswith('{'):
+                reply = "I found the information but had trouble formatting the response. Please try asking again."
+            
+            if "sir" not in reply.lower() and self.message_count % 3 == 0:
+                reply = "Certainly, sir. " + reply
+            
+            self.history.append({"role": "user", "content": text})
+            self.history.append({"role": "assistant", "content": reply})
+            if len(self.history) > 20:
+                self.history = self.history[-20:]
+            
+            self.add_message("Jarvis", reply, False)
+            if self.tts:
+                QTimer.singleShot(100, lambda: self.tts.speak(reply))
+            
+            if self.db:
+                try:
+                    save_message(self.db, self.conv_id, "assistant", reply)
+                except: pass
+            
+            self.message_count += 1
+            self.msg_count_label.setText(f"Messages: {self.message_count}")
+            
+        except Exception as e:
+            logger.error(f"Failed to process message: {e}")
+            import traceback
+            traceback.print_exc()
+            error_msg = "My apologies, sir. I'm experiencing technical difficulties."
+            self.add_message("Jarvis", error_msg, False)
+            if self.tts:
+                self.tts.speak(error_msg)
+
+    def add_message(self, sender, text, is_user):
+        timestamp = datetime.now().strftime("%H:%M:%S")
+        msg_widget = TerminalMessage(sender, text, is_user, timestamp)
+        
+        count = self.messages_layout.count()
+        if count > 0:
+            item = self.messages_layout.takeAt(count - 1)
+            if item and item.widget():
+                item.widget().deleteLater()
+        
+        self.messages_layout.addWidget(msg_widget)
+        self.messages_layout.addStretch()
+        QTimer.singleShot(50, self.scroll_to_bottom)
+        return msg_widget
+
+    def scroll_to_bottom(self):
+        scroll = self.findChild(QScrollArea)
+        if scroll:
+            scrollbar = scroll.verticalScrollBar()
+            scrollbar.setValue(scrollbar.maximum())
+
+    # =========================================================================
+    # CLEANUP
+    # =========================================================================
+    def closeEvent(self, event):
+        logger.info("Shutting down JARVIS...")
+        if self.stt:
+            try:
+                self.stt.cleanup()
+                logger.info("STT cleaned up")
+            except Exception as e:
+                logger.error(f"STT cleanup error: {e}")
+        
+        if self.stt_worker:
+            self.stt_worker.stop()
+        
+        if self.stt_thread and self.stt_thread.isRunning():
+            self.stt_thread.quit()
+            if not self.stt_thread.wait(3000):
+                logger.warning("STT thread did not stop gracefully")
+        
+        if self.db:
+            try:
+                self.db.close()
+                logger.info("Database closed")
+            except Exception as e:
+                logger.error(f"Database close error: {e}")
+        
+        if self.heartbeat:
+            self.heartbeat.stop()
+        
+        logger.info("JARVIS shutdown complete")
+        event.accept()
+
+
+# =============================================================================
+# MAIN ENTRY POINT
+# =============================================================================
+def main():
+    logger.info("=" * 60)
+    logger.info("JARVIS NEURAL INTERFACE - CYBERPUNK EDITION")
+    logger.info("=" * 60)
+    
+    def exception_hook(exctype, value, tb):
+        logger.error(f"UNCAUGHT EXCEPTION: {exctype.__name__}: {value}")
+        logger.error(''.join(traceback.format_tb(tb)))
+    
+    sys.excepthook = exception_hook
+    
+    app = QApplication(sys.argv)
+    app.setStyle('Fusion')
+    
+    palette = QPalette()
+    palette.setColor(QPalette.ColorRole.Window, QColor(10, 10, 10))
+    palette.setColor(QPalette.ColorRole.WindowText, QColor(224, 224, 224))
+    palette.setColor(QPalette.ColorRole.Base, QColor(15, 15, 15))
+    palette.setColor(QPalette.ColorRole.AlternateBase, QColor(20, 20, 20))
+    palette.setColor(QPalette.ColorRole.Text, QColor(224, 224, 224))
+    palette.setColor(QPalette.ColorRole.Button, QColor(20, 20, 20))
+    palette.setColor(QPalette.ColorRole.ButtonText, QColor(224, 224, 224))
+    palette.setColor(QPalette.ColorRole.Highlight, QColor(0, 217, 255))
+    palette.setColor(QPalette.ColorRole.HighlightedText, QColor(0, 0, 0))
+    app.setPalette(palette)
+    
+    window = JarvisGUI()
+    window.show()
+    
+    logger.info("GUI displayed")
+    logger.info("Event loop starting...")
+    logger.info("=" * 60)
+    
+    sys.exit(app.exec())
+
+
+if __name__ == "__main__":
+    main()
