@@ -1,0 +1,19 @@
+# Python
+__pycache__/
+*.pyc
+
+# Virtual envs
+venv/
+jarvisvenv/
+
+# Environment / secrets
+.env
+
+# Logs
+logs/
+*.log
+
+# Big data (example)
+data/
+datasets/
+models/

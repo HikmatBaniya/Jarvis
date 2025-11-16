@@ -1,0 +1,58 @@
+# Core dependencies
+python-dotenv==1.0.0
+pydantic==2.5.0
+pyyaml==6.0.1
+
+# LLM and AI
+ollama==0.1.6
+langchain==0.1.0
+langchain-community==0.0.10
+
+# Voice Processing
+faster-whisper==0.10.0
+piper-tts==1.2.0
+pyaudio==0.2.14
+webrtcvad==2.0.10
+numpy==1.24.3
+scipy==1.11.4
+
+# Database
+psycopg2-binary==2.9.9
+sqlalchemy==2.0.23
+alembic==1.13.1
+asyncpg==0.29.0
+
+# MCP and Tools
+mcp==0.9.0
+httpx==0.25.2
+aiohttp==3.9.1
+playwright==1.40.0
+beautifulsoup4==4.12.2
+requests==2.31.0
+
+# RAG and Embeddings
+chromadb==0.4.18
+sentence-transformers==2.2.2
+faiss-cpu==1.7.4
+
+# System Control
+psutil==5.9.6
+pyautogui==0.9.54
+pynput==1.7.6
+
+# Utilities
+loguru==0.7.2
+click==8.1.7
+rich==13.7.0
+tqdm==4.66.1
+
+# Development
+pytest==7.4.3
+pytest-asyncio==0.21.1
+black==23.12.0
+flake8==6.1.0
+mypy==1.7.1
+
+python-dotenv
+psycopg2-binary
+ollama
